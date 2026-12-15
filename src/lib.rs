@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+pub mod web;
+
 /// Maps short tokens to the URLs they stand for.
 ///
 /// Tokens are assigned from a counter, so each call to [`Shortener::shorten`]

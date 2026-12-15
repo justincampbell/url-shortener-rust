@@ -3,3 +3,12 @@ name = "shortener"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+
+[dependencies]
+axum = "0.8.9"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "net"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }
