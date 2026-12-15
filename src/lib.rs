@@ -61,6 +61,14 @@ mod tests {
     }
 
     #[test]
+    fn tokens_count_up_from_one() {
+        let mut shortener = Shortener::new();
+
+        assert_eq!(shortener.shorten("a"), "1");
+        assert_eq!(shortener.shorten("b"), "2");
+    }
+
+    #[test]
     fn unknown_token_expands_to_none() {
         let shortener = Shortener::new();
 
