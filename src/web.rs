@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -36,7 +37,8 @@ async fn home() -> Response {
 }
 
 /// `GET /shorten?url=<url>`: stores the URL and responds `201 Created` with
-/// the token's path, or `400 Bad Request` if the URL is missing or blank.
+/// the token's path, or `400 Bad Request` if the URL is missing or blank, or
+/// holds control characters, which can't be sent in a `Location` header.
 async fn shorten(
     State(shortener): State<SharedShortener>,
     Query(params): Query<ShortenParams>,
@@ -45,8 +47,7 @@ async fn shorten(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    // A URL that can't go in a Location header could never be redirected to.
-    if HeaderValue::from_str(&url).is_err() {
+    if HeaderValue::from_bytes(url.as_bytes()).is_err() {
         return StatusCode::BAD_REQUEST.into_response();
     }
 
@@ -56,17 +57,28 @@ async fn shorten(
 }
 
 /// `GET /<token>`: redirects to the URL for the token, or responds
-/// `404 Not Found`.
-async fn expand(State(shortener): State<SharedShortener>, Path(token): Path<String>) -> Response {
+/// `404 Not Found`. A token that isn't valid UTF-8 can't exist, so it's a 404.
+async fn expand(
+    State(shortener): State<SharedShortener>,
+    token: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(token)) = token else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
     match shortener.lock().unwrap().expand(&token) {
         Some(url) => found(url),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-/// A `302 Found` redirect. axum's `Redirect` only offers 303, 307 and 308.
+/// A `302 Found` redirect. axum's `Redirect` only offers 303, 307 and 308,
+/// and its `&str` conversion only allows ASCII, so the header is built here.
 fn found(url: &str) -> Response {
-    (StatusCode::FOUND, [(header::LOCATION, url.to_owned())]).into_response()
+    match HeaderValue::from_bytes(url.as_bytes()) {
+        Ok(location) => (StatusCode::FOUND, [(header::LOCATION, location)]).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[cfg(test)]
@@ -89,7 +101,7 @@ mod tests {
     }
 
     fn location(response: &Response) -> &str {
-        response.headers()[header::LOCATION].to_str().unwrap()
+        std::str::from_utf8(response.headers()[header::LOCATION].as_bytes()).unwrap()
     }
 
     #[tokio::test]
@@ -125,6 +137,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_shorten_gets_the_next_token() {
+        let app = app();
+
+        let first = get(&app, "/shorten?url=http://a.example").await;
+        let second = get(&app, "/shorten?url=http://a.example").await;
+
+        assert_eq!(body(first).await, "/1");
+        assert_eq!(body(second).await, "/2");
+    }
+
+    #[tokio::test]
+    async fn shorten_accepts_a_non_ascii_url() {
+        let app = app();
+        let path = body(get(&app, "/shorten?url=http://a.example/%C3%A9").await).await;
+
+        let response = get(&app, &path).await;
+
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(location(&response), "http://a.example/é");
+    }
+
+    #[tokio::test]
     async fn token_redirects_to_the_url() {
         let app = app();
         let path = body(get(&app, "/shorten?url=http://justincampbell.me").await).await;
@@ -147,8 +181,10 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_token_is_not_found() {
-        let response = get(&app(), "/nonexistent").await;
+        for uri in ["/nonexistent", "/%FF"] {
+            let response = get(&app(), uri).await;
 
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
     }
 }
